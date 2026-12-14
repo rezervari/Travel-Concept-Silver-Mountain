@@ -270,7 +270,11 @@ din foaie. Rulată manual, `checkinColoanaBooking` pune din nou validarea și no
   deblocat pe Airbnb/Travelminit.
 
 Erorile (ex. gateway offline) se notează în foaia „Jurnal” și îți vin pe e-mail cel mult o dată la 6 h; scriptul
-reîncearcă la fiecare rulare.
+reîncearcă la fiecare rulare. **Erorile de moment ale serviciilor Google** („Serviciul Foi de calcul a înregistrat o
+eroare…”, „Adresa nu este disponibilă…”, „eroare de server”, `CI_TRANSIENT_RE` în `checkin.gs`) trec de obicei la
+rularea următoare: alerta (Telegram + e-mail + Jurnal) vine doar dacă același pas o dă la 3 rulări la rând (~20 min,
+`CI_TRANSIENT_RUNS`), cu „s-a repetat la 3 rulări la rând, din HH:MM”. Contorul: Script Property `CI_TRANSIENT_ERRORS`
+(se golește singur la prima rulare fără eroare).
 
 **Mod test (implicit):** Script Property `CHECKIN_TEST_MODE` lipsă sau ≠ `0` → e-mailurile pentru oaspeți vin la
 tine, cu `[TEST → adresă]` în subiect; **codurile se pun totuși pe yală**. Pentru funcționare reală: `CHECKIN_TEST_MODE` = `0`.

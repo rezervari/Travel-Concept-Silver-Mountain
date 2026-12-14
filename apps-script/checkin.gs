@@ -130,6 +130,7 @@ function checkinSync() {
       try { socSync(ctx); } catch (e) { ciStepError(ctx, "postări", String(e && e.message || e).slice(0, 300)); }
     }
     ciSave(ctx);
+    try { ciTransientDone(ctx); } catch (e) { console.log("Erori de moment: " + (e && e.message || e)); }
     PropertiesService.getScriptProperties().setProperty("CI_LAST_RUN", String(ctx.now));   // pentru panou.gs
     console.log("Rezervări: " + ctx.active.rows.length + ", anulate: " + ctx.cancelled.rows.length +
                 ", evenimente noi: " + ctx.events.length);
@@ -893,8 +894,36 @@ function ciArrivals(ctx) {
 }
 
 // Aceeași eroare (ex. tokenul TTLock respins) se notează în Jurnal și ți se trimite pe e-mail cel mult o dată la 6 ore.
+// Erorile de moment ale serviciilor Google (ex. „Serviciul Foi de calcul a înregistrat o eroare…”, „Adresa nu este
+// disponibilă…”) trec de obicei la rularea următoare → alertă doar dacă același pas o dă la CI_TRANSIENT_RUNS rulări la rând.
+var CI_TRANSIENT_RE = new RegExp([
+  "Serviciul [^.\\n]{1,40}(a înregistrat o eroare|a expirat|nu este disponibil)",
+  "Service [A-Za-z ]{1,30}(failed|timed out|unavailable)", "Service error",
+  "Adresa nu este disponibilă", "Address unavailable", "Eroare DNS", "DNS error",
+  "eroare de server", "server error occurred",
+  "Eroare neașteptată la obținerea metodei", "Unexpected error while getting the method"
+].join("|"), "i");
+var CI_TRANSIENT_RUNS = 3;                         // 3 rulări la rând ≈ 20 de minute
+var CI_TRANSIENT_GAP_MIN = 30;                     // mai rar de atât = nu mai e „la rând”, se numără din nou
+var CI_TRANSIENT_PROPERTY = "CI_TRANSIENT_ERRORS"; // { pas: { first, last, count, msg } }
+
 function ciStepError(ctx, step, msg) {
-  var props = PropertiesService.getScriptProperties(), seen = {};
+  var props = PropertiesService.getScriptProperties(), note = "";
+  if (CI_TRANSIENT_RE.test(msg)) {
+    ctx.transientSteps = ctx.transientSteps || {};
+    if (ctx.transientSteps[step]) return;   // încă o eroare de moment în același pas și în aceeași rulare: contează o dată
+    ctx.transientSteps[step] = true;
+    var tr = ciTransientState(props), t = tr[step];
+    if (!t || ctx.now - t.last > CI_TRANSIENT_GAP_MIN * 60000) t = { first: ctx.now, count: 0 };
+    t.count++; t.last = ctx.now; t.msg = msg;
+    tr[step] = t;
+    props.setProperty(CI_TRANSIENT_PROPERTY, JSON.stringify(tr));
+    console.log("Eroare de moment (" + step + "), rularea " + t.count + " din " + CI_TRANSIENT_RUNS + ": " + msg);
+    if (t.count < CI_TRANSIENT_RUNS) return;
+    note = "\n\nEroarea s-a repetat la " + t.count + " rulări la rând, din " +
+      Utilities.formatDate(new Date(t.first), CI_TZ, "HH:mm") + ".";
+  }
+  var seen = {};
   try { seen = JSON.parse(props.getProperty("CI_LAST_ERRORS") || "{}"); } catch (e) {}
   var key = step + ": " + msg;
   if (seen[key] && ctx.now - seen[key] < 6 * 3600000) return;
@@ -902,7 +931,24 @@ function ciStepError(ctx, step, msg) {
   Object.keys(seen).forEach(function (k) { if (ctx.now - seen[k] > 86400000) delete seen[k]; });
   props.setProperty("CI_LAST_ERRORS", JSON.stringify(seen));
   ciLog(ctx, "Eroare (" + step + ")", "", msg);
-  ciAlertOwner("Eroare la check-in automat (" + step + ")", msg + "\n\nReîncerc la fiecare 10 minute; vezi foaia „Jurnal”.");
+  ciAlertOwner("Eroare la check-in automat (" + step + ")", msg + note + "\n\nReîncerc la fiecare 10 minute; vezi foaia „Jurnal”.");
+}
+
+function ciTransientState(props) {
+  try { return JSON.parse((props || PropertiesService.getScriptProperties()).getProperty(CI_TRANSIENT_PROPERTY) || "{}") || {}; }
+  catch (e) { return {}; }
+}
+
+// La finalul unei rulări complete: pașii care nu au mai dat eroare de moment o iau de la zero.
+function ciTransientDone(ctx) {
+  var props = PropertiesService.getScriptProperties(), tr = ciTransientState(props), changed = false;
+  Object.keys(tr).forEach(function (step) {
+    if (!(ctx.transientSteps && ctx.transientSteps[step])) { delete tr[step]; changed = true; }
+  });
+  if (changed) {
+    if (Object.keys(tr).length) props.setProperty(CI_TRANSIENT_PROPERTY, JSON.stringify(tr));
+    else props.deleteProperty(CI_TRANSIENT_PROPERTY);
+  }
 }
 
 /* ============================== YALA: GATEWAY, BATERIE, TTLOCK ============================== */
