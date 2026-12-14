@@ -13,6 +13,10 @@
  *   finImport(data)     — scrie rândurile inițiale ({sejururi: [...], cheltuieli: [...]}).
  *   finRefresh()        — reface graficele și lățimile coloanelor, fără să atingă datele.
  *   finCheck()          — verificare: indicatorii din Rezumat + celulele cu erori (#REF!, #N/A…).
+ *   finSyncStays(ctx)   — pas în checkinSync: sejururile din „Rezervări” intră în „Sejururi” în ziua sosirii
+ *                         (Airbnb și site cu sume; Booking fără sumă, galben, până lunea).
+ *   finStaysApi(d)      — ruta din doPost pentru sumele Booking scrise de sarcina Claude de luni (cheia TG_REPORT_TOKEN).
+ *   finSejururiVerifica() — din editor: ce ar adăuga acum sincronizarea, fără să scrie nimic.
  *
  * Motorul proiectului e Rhino → doar ES5. Prefix FIN_/fin, ca să nu se suprapună cu restul.
  * Formulele se scriu cu fișierul pe en_US (virgulă între argumente); la final se trece pe ro_RO,
@@ -32,6 +36,13 @@ var FIN_MONEY = "#,##0.00";
 var FIN_MONEY0 = "#,##0;-#,##0;\"–\"";
 var FIN_LEI = "#,##0\" lei\"";
 var FIN_SETARI = "'Setări'";
+
+// „Preț sejur” = suma totală plătită de oaspete, cu taxele locale incluse (decizie Mircea 09.12.2026; înainte era
+// suma fără taxe, iar taxele plătite la primărie se scădeau încă o dată în Cheltuieli). Rămas după comision = banii primiți.
+var FIN_PRICE_HEAD = "Preț sejur\n(plătit de oaspete)";
+var FIN_PRICE_NOTE = "Suma totală plătită de oaspete, cu taxele locale incluse. Booking: „Preț total” din Extranet; " +
+  "Airbnb: suma plătită de oaspete, fără taxa lui de servicii; site: totalul solicitării. „Rămas după comision” = banii " +
+  "primiți de la platformă. Taxele locale plătite la primărie se trec în Cheltuieli.";
 
 // Categoriile de cheltuieli: nume, tip, grup în graficul lunar, culoare grafic, fundal etichetă, text etichetă
 var FIN_CATEGORIES = [
@@ -188,7 +199,7 @@ function finBuildSejururi(sh) {
   sh.getRange("C1:O1").merge();
   sh.setRowHeight(1, 40);
 
-  var head = ["Oaspete", "Platformă", "Check-in", "Check-out", "", "Persoane", "Preț sejur\n(fără taxe locale)",
+  var head = ["Oaspete", "Platformă", "Check-in", "Check-out", "", "Persoane", FIN_PRICE_HEAD,
     "Comision\n(din factură)", "", "", "", "", "", "Nr. rezervare", "Observații", ""];
   sh.getRange(3, 1, 1, head.length).setValues([head]);
   var f = {
@@ -228,7 +239,7 @@ function finBuildSejururi(sh) {
   sh.getRange(4, 2, n, 5).setHorizontalAlignment("center");
   sh.getRange(4, 1, n, 16).setVerticalAlignment("middle");
 
-  sh.getRange("G3").setNote("Suma pe care se calculează comisionul (la Booking: „Suma pentru comision”). Taxele locale se trec în foaia Cheltuieli.");
+  sh.getRange("G3").setNote(FIN_PRICE_NOTE);
   sh.getRange("H3").setNote("Comisionul din factura platformei. Dacă rămâne gol, se estimează cu procentul din Setări.");
   sh.getRange("L3").setNote("Cheltuielile din foaia Cheltuieli legate de acest sejur (coloana „Sejur”): curățenie, taxe etc.");
   sh.getRange("M3").setNote("Rămas după comision minus costurile legate. Facturile lunare (spălătorie, întreținere) nu intră aici.");
@@ -252,6 +263,7 @@ function finBuildSejururi(sh) {
     .setFontColor(FIN_BLUE).setRanges([all]).build());
   rules.push(SpreadsheetApp.newConditionalFormatRule().whenFormulaSatisfied("=AND($M4<>\"\",$M4<0)")
     .setFontColor("#a32d2d").setRanges([sh.getRange(4, 13, n, 1)]).build());
+  rules.push(finTodoRule(sh));
   sh.setConditionalFormatRules(rules);
 
   all.applyRowBanding(SpreadsheetApp.BandingTheme.LIGHT_GREY, false, false)
@@ -617,4 +629,274 @@ function finCheck() {
   out.push("De completat: " + todo.join(" | "));
   Logger.log(out.join("\n"));
   return out;
+}
+
+/* ============================== SEJURURI AUTOMATE ============================== */
+// Sejururile din foaia „Rezervări” (checkin.gs: Booking, Airbnb, site) intră în „Sejururi” în ziua sosirii, o singură
+// dată, recunoscute după „Nr. rezervare” (coloana N; un rând scris de mână fără număr e recunoscut după platformă + check-in).
+// Sumele (coloana G = plătit de oaspete, cu taxele locale; H = comisionul platformei):
+//   - Airbnb: din e-mailul de confirmare (Taxă de servicii pentru gazdă + CÂȘTIGI); G − H = încasarea Airbnb;
+//   - site:   „Total RON” din „Solicitări” (fără comision);
+//   - Booking: nu sunt în e-mailuri → rândul apare fără sumă (galben); „Preț total”, „Comision și costuri” și persoanele
+//     le scrie sarcina programată Claude de luni, din Extranet, prin finStaysApi.
+// Se completează doar celulele goale: ce scrii de mână nu se suprascrie. Datele sejurului urmează „Rezervări”, iar
+// numele provizoriu („Booking 1234567890”) se înlocuiește cu cel real când apare, inclusiv în Cheltuieli → „Sejur”.
+var FIN_STAYS_FROM = "2026-11-05";            // sejururile de dinainte sunt în importul inițial (04.11.2026)
+var FIN_STAY_SOURCES = ["Booking", "Airbnb", "Site"];
+var FIN_STAY_TODO = "Suma și comisionul le citește Claude lunea din Extranet";
+var FIN_STAY_NOMAIL = "Suma Airbnb negăsită în e-mail: de completat";
+var FIN_STAYS_V_PROP = "FIN_STAYS_V";         // antetul nou + formatarea „de completat”, puse o singură dată
+var FIN_STAYS_VERSION = "2";
+var FIN_STAYS_API_TOKEN = "TG_REPORT_TOKEN";  // aceeași cheie ca raportul săptămânal Booking (telegram.gs)
+
+// Galben pe „Preț sejur” + „Comision” cât sejurul nu are sumă (fără virgule în formulă: fișierul e pe ro_RO).
+function finTodoRule(sh) {
+  return SpreadsheetApp.newConditionalFormatRule().whenFormulaSatisfied("=($A4<>\"\")*($G4=\"\")")
+    .setBackground(FIN_TODO).setRanges([sh.getRange(4, 7, sh.getMaxRows() - 3, 2)]).build();
+}
+
+// O singură dată, pe fișierul existent: antetul „Preț sejur (plătit de oaspete)” + nota + formatarea „de completat”.
+function finUpgradeSejururi(sh) {
+  var props = PropertiesService.getScriptProperties();
+  if (props.getProperty(FIN_STAYS_V_PROP) === FIN_STAYS_VERSION) return;
+  sh.getRange(3, 7).setValue(FIN_PRICE_HEAD).setNote(FIN_PRICE_NOTE);
+  var rules = sh.getConditionalFormatRules();
+  rules.push(finTodoRule(sh));
+  sh.setConditionalFormatRules(rules);
+  props.setProperty(FIN_STAYS_V_PROP, FIN_STAYS_VERSION);
+}
+
+function finIsoOf(v) {
+  if (v instanceof Date) return Utilities.formatDate(v, FIN_TZ, "yyyy-MM-dd");
+  var s = String(v || "").trim();
+  return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : "";
+}
+
+function finDateOf(iso) { return Utilities.parseDate(iso, FIN_TZ, "yyyy-MM-dd"); }
+
+function finLabel(name, iso) {
+  return name + " · " + iso.slice(8, 10) + "." + iso.slice(5, 7) + "." + iso.slice(0, 4);
+}
+
+// „4 adulți”, „2 adulți, 1 copil” → 4 / 3 (vârsta copiilor din paranteză nu se numără)
+function finPersons(text) {
+  var n = 0, m, re = /(\d+)\s*(adul|copi)/gi;
+  while ((m = re.exec(String(text || "")))) n += Number(m[1]);
+  return n || "";
+}
+
+// „2.025,46” / „2025.46” / „RON 3.969” → număr
+function finMoney(s) {
+  var t = String(s == null ? "" : s).replace(/[^\d.,-]/g, "");
+  if (!t) return null;
+  if (t.indexOf(",") >= 0) t = t.replace(/\./g, "").replace(",", ".");
+  else if (/\.\d{3}$/.test(t)) t = t.replace(/\./g, "");
+  var n = Number(t);
+  return isFinite(n) ? Math.round(n * 100) / 100 : null;
+}
+
+// Sumele din e-mailul de confirmare Airbnb (cel mai nou care conține codul): încasarea gazdei + taxa de servicii.
+// G = încasare + taxă (ce a plătit oaspetele pentru cazare, fără taxa lui de servicii), H = taxa gazdei.
+function finAirbnbAmounts(code) {
+  var threads = GmailApp.search("from:automated@airbnb.com \"" + code + "\"", 0, 10);
+  var best = null;
+  threads.forEach(function (t) {
+    t.getMessages().forEach(function (m) {
+      var body = m.getPlainBody() || "";
+      if (body.indexOf(code) < 0) return;
+      var earn = body.match(/(?:C[ÂA][ȘŞS]TIGI|YOU EARN)\s*([\d.,]+)/i);
+      var fee = body.match(/(?:Tax[ăa] de servicii pentru gazd[ăa]|Host service fee)[^\n]*?-\s*(?:lei|RON)?\s*([\d.,]+)/i);
+      if (!earn || !fee) return;
+      var e = finMoney(earn[1]), f = finMoney(fee[1]);
+      if (e === null || f === null || e <= 0) return;
+      if (!best || m.getDate() > best.date) best = { date: m.getDate(), earn: e, fee: f };
+    });
+  });
+  if (!best) return null;
+  return { total: Math.round((best.earn + best.fee) * 100) / 100, commission: best.fee, earn: best.earn };
+}
+
+// „Total RON” din „Solicitări” pentru rezervarea SITE-aaaammzz-hhmmss (aceeași regulă ca ciSyncSiteRequests)
+function finSiteAmount(ctx, nr, cache) {
+  if (!cache.site) {
+    cache.site = {};
+    var sh = ctx.ss.getSheetByName(CI_REQUESTS_SHEET);
+    if (sh && sh.getLastRow() >= 2) {
+      var v = sh.getRange(1, 1, sh.getLastRow(), sh.getLastColumn()).getValues();
+      var iRec = v[0].indexOf("Primită la"), iTot = v[0].indexOf("Total RON");
+      for (var i = 1; i < v.length && iRec >= 0 && iTot >= 0; i++) {
+        if (v[i][iRec] instanceof Date) {
+          cache.site["SITE-" + Utilities.formatDate(v[i][iRec], CI_TZ, "yyyyMMdd-HHmmss")] = finMoney(v[i][iTot]);
+        }
+      }
+    }
+  }
+  var t = cache.site[nr];
+  return t && t > 0 ? t : null;
+}
+
+// Rândurile foii „Sejururi” până la ultimul oaspete (A4:O)
+function finStayTable(sh) {
+  var a = sh.getRange(4, 1, Math.max(sh.getMaxRows() - 3, 1), 1).getValues();
+  var last = 0;
+  for (var i = a.length - 1; i >= 0; i--) if (String(a[i][0]).trim() !== "") { last = i + 1; break; }
+  var rows = last ? sh.getRange(4, 1, last, 15).getValues() : [];
+  return { rows: rows, last: last };
+}
+
+function finFindStay(rows, nr, platform, checkin) {
+  var i;
+  for (i = 0; i < rows.length; i++) if (nr && String(rows[i][13]).trim() === nr) return i;
+  for (i = 0; i < rows.length; i++) {
+    if (String(rows[i][13]).trim() === "" && rows[i][1] === platform && finIsoOf(rows[i][2]) === checkin) return i;
+  }
+  return -1;
+}
+
+// Schimbă eticheta sejurului (Nume · dată) și în Cheltuieli → „Sejur”, ca legăturile să nu se piardă.
+function finRelabel(ss, from, to) {
+  if (!from || from === to) return;
+  var sh = ss.getSheetByName("Cheltuieli");
+  if (!sh || sh.getMaxRows() < 4) return;
+  var r = sh.getRange(4, 5, sh.getMaxRows() - 3, 1), v = r.getValues(), changed = false;
+  for (var i = 0; i < v.length; i++) if (v[i][0] === from) { v[i][0] = to; changed = true; }
+  if (!changed) return;
+  r.clearDataValidations();
+  r.setValues(v);
+  r.setDataValidation(finSejurValidation(ss));
+}
+
+function finSyncStays(ctx) {
+  if (!PropertiesService.getScriptProperties().getProperty(FIN_SS_PROP)) return;
+  var cand = ((ctx.active && ctx.active.rows) || []).filter(function (r) {
+    var ci = String(r["Check-in"] || ""), co = String(r["Check-out"] || "");
+    return FIN_STAY_SOURCES.indexOf(r["Sursă"]) >= 0 && String(r["Nr. rezervare"] || "").trim() !== "" &&
+      /^\d{4}-\d{2}-\d{2}$/.test(ci) && /^\d{4}-\d{2}-\d{2}$/.test(co) && ci <= ctx.today && ci >= FIN_STAYS_FROM;
+  });
+  if (!cand.length) return;
+  var ss = finSpreadsheet(), sh = ss.getSheetByName("Sejururi");
+  if (!sh) return;
+  finUpgradeSejururi(sh);
+  var tab = finStayTable(sh), cache = {};
+
+  cand.forEach(function (r) {
+    var nr = String(r["Nr. rezervare"]).trim(), platform = r["Sursă"];
+    var ci = r["Check-in"], co = r["Check-out"];
+    var name = String(r["Nume"] || "").trim(), placeholder = platform + " " + nr;
+    var persons = finPersons(r["Oaspeți"]);
+    var i = finFindStay(tab.rows, nr, platform, ci);
+
+    if (i < 0) {
+      var amt = null, obs = "";
+      if (platform === "Airbnb") { amt = finAirbnbAmounts(nr); if (!amt) obs = FIN_STAY_NOMAIL; }
+      else if (platform === "Site") { var t = finSiteAmount(ctx, nr, cache); amt = t ? { total: t, commission: "" } : null; }
+      else obs = FIN_STAY_TODO;
+      var row = tab.last + 4;
+      sh.getRange(row, 1, 1, 4).setValues([[name || placeholder, platform, finDateOf(ci), finDateOf(co)]]);
+      sh.getRange(row, 6, 1, 3).setValues([[persons, amt ? amt.total : "", amt ? amt.commission : ""]]);
+      sh.getRange(row, 14, 1, 2).setValues([[nr, obs]]);
+      tab.rows.push([name || placeholder, platform, finDateOf(ci), finDateOf(co), "", persons,
+        amt ? amt.total : "", amt ? amt.commission : "", "", "", "", "", "", nr, obs]);
+      tab.last++;
+      ciLog(ctx, "Sejur în evidență", nr, platform + ", " + ci + " → " + co +
+        (amt ? ", " + amt.total + " lei" + (amt.commission ? " (comision " + amt.commission + ")" : "") : ", sumă de completat"));
+      return;
+    }
+
+    // Rând existent: completez doar ce lipsește; datele urmează „Rezervări”; numele provizoriu → cel real.
+    var cur = tab.rows[i], at = i + 4, oldLabel = "";
+    var curName = String(cur[0]).trim(), curIn = finIsoOf(cur[2]);
+    if (String(cur[13]).trim() === "") sh.getRange(at, 14).setValue(nr);
+    if (curIn && (curIn !== ci || finIsoOf(cur[3]) !== co)) {
+      oldLabel = finLabel(curName, curIn);
+      sh.getRange(at, 3, 1, 2).setValues([[finDateOf(ci), finDateOf(co)]]);
+      ciLog(ctx, "Date sejur corectate în evidență", nr, curIn + " → " + ci + ", plecare " + co);
+    }
+    if (name && curName === placeholder) {
+      oldLabel = oldLabel || finLabel(curName, curIn || ci);
+      sh.getRange(at, 1).setValue(name);
+      curName = name;
+    }
+    if (oldLabel) finRelabel(ss, oldLabel, finLabel(curName, ci));
+    if (cur[5] === "" && persons) sh.getRange(at, 6).setValue(persons);
+    if (cur[6] === "" && platform !== "Booking") {
+      var a = platform === "Airbnb" ? finAirbnbAmounts(nr) : null;
+      if (platform === "Site") { var s = finSiteAmount(ctx, nr, cache); a = s ? { total: s, commission: "" } : null; }
+      if (a) {
+        sh.getRange(at, 7, 1, 2).setValues([[a.total, a.commission]]);
+        if (cur[14] === FIN_STAY_NOMAIL) sh.getRange(at, 15).setValue("");
+        ciLog(ctx, "Sejur completat în evidență", nr, a.total + " lei");
+      }
+    }
+  });
+}
+
+// Din editor (▶ Run): ce ar face sincronizarea acum, fără să scrie nimic.
+function finSejururiVerifica() {
+  var ctx = ciOpen(), out = [];
+  var sh = finSpreadsheet().getSheetByName("Sejururi"), tab = finStayTable(sh);
+  ctx.active.rows.forEach(function (r) {
+    if (FIN_STAY_SOURCES.indexOf(r["Sursă"]) < 0) return;
+    var nr = String(r["Nr. rezervare"] || "").trim(), i = finFindStay(tab.rows, nr, r["Sursă"], r["Check-in"]);
+    var when = r["Check-in"] < FIN_STAYS_FROM ? "înainte de " + FIN_STAYS_FROM + " (nu se adaugă)" :
+      r["Check-in"] > ctx.today ? "intră pe " + r["Check-in"] : i >= 0 ? "deja în evidență (rândul " + (i + 4) + ")" : "SE ADAUGĂ la următoarea rulare";
+    var amt = r["Sursă"] === "Airbnb" ? finAirbnbAmounts(nr) : null;
+    out.push(r["Sursă"] + " " + nr + " · " + r["Check-in"] + " → " + r["Check-out"] + " · " + when +
+      (amt ? " · e-mail Airbnb: " + amt.total + " / comision " + amt.commission + " / încasare " + amt.earn : ""));
+  });
+  Logger.log(out.join("\n") || "Nicio rezervare Booking / Airbnb / site în „Rezervări”.");
+  return out;
+}
+
+/* ---------- Sumele Booking, scrise de sarcina Claude de luni ---------- */
+// doPost (rezervari.gs): { finStays: { token, action: "list" } } → sejururile Booking fără sumă (început ≤ azi);
+// { finStays: { token, action: "set", nr, total, commission, persons, checkin?, force? } } → scrie G/H (+ F dacă e gol).
+// Fără „force”, o sumă existentă nu se suprascrie. „checkin” găsește un rând Booking vechi fără număr (îl completează).
+// Cheie greșită → {"ok":true} fără nimic (ca la celelalte rute).
+function finStaysApi(d) {
+  var out = function (o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); };
+  try {
+    d = d || {};
+    var token = String(PropertiesService.getScriptProperties().getProperty(FIN_STAYS_API_TOKEN) || "");
+    if (token.length < 32 || String(d.token || "") !== token) return out({ ok: true });
+    var lock = LockService.getScriptLock();
+    if (!lock.tryLock(25000)) return out({ ok: false, error: "busy" });
+    try {
+      var sh = finSpreadsheet().getSheetByName("Sejururi"), tab = finStayTable(sh);
+      var today = Utilities.formatDate(new Date(), FIN_TZ, "yyyy-MM-dd");
+      if (d.action === "list") {
+        var list = [];
+        tab.rows.forEach(function (r) {
+          var ci = finIsoOf(r[2]);
+          if (r[1] === "Booking" && r[6] === "" && ci && ci <= today) {
+            list.push({ nr: String(r[13]).trim(), checkin: ci, checkout: finIsoOf(r[3]), persons: r[5] });
+          }
+        });
+        return out({ ok: true, stays: list });
+      }
+      if (d.action === "set") {
+        var nr = String(d.nr || "").trim();
+        var total = Number(d.total), comm = Number(d.commission), persons = d.persons == null ? "" : Number(d.persons);
+        if (!/^\d{6,12}$/.test(nr)) return out({ ok: false, error: "nr" });
+        if (!(total > 0 && total < 100000) || !(comm >= 0 && comm < total)) return out({ ok: false, error: "sume" });
+        if (persons !== "" && !(persons >= 1 && persons <= 20 && Math.round(persons) === persons)) return out({ ok: false, error: "persoane" });
+        var i = finFindStay(tab.rows, nr, "Booking", finIsoOf(d.checkin));
+        if (i < 0) return out({ ok: false, error: "negasit" });
+        var cur = tab.rows[i], at = i + 4;
+        if (cur[1] !== "Booking") return out({ ok: false, error: "platforma" });
+        if (cur[6] !== "" && !d.force) return out({ ok: false, error: "exista", total: cur[6], commission: cur[7] });
+        sh.getRange(at, 7, 1, 2).setValues([[Math.round(total * 100) / 100, Math.round(comm * 100) / 100]]);
+        if (persons !== "" && (cur[5] === "" || d.force)) sh.getRange(at, 6).setValue(persons);
+        if (String(cur[13]).trim() === "") sh.getRange(at, 14).setValue(nr);
+        if (cur[14] === FIN_STAY_TODO) sh.getRange(at, 15).setValue("");
+        return out({ ok: true, row: at, was: cur[6] === "" ? null : { total: cur[6], commission: cur[7] } });
+      }
+      return out({ ok: false, error: "action" });
+    } finally {
+      lock.releaseLock();
+    }
+  } catch (e) {
+    console.warn("Sejururi API: " + String(e && e.message || e).slice(0, 200));
+    return out({ ok: false, error: "server" });
+  }
 }

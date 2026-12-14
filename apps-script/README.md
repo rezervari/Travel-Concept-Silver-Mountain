@@ -457,7 +457,7 @@ Google Sheet separat, „A13 – Sejururi și cheltuieli” (în folderul Drive 
 
 Foi:
 - **Rezumat**: anul în C3 (nume definit `An`), indicatori, cheltuieli pe categorii, „De completat”, 3 grafice.
-- **Sejururi**: coloanele calculate sunt formule `ARRAYFORMULA` în rândul 3, deci un rând nou se calculează singur. Comisionul se ia din factură sau se estimează cu procentul din Setări.
+- **Sejururi**: coloanele calculate sunt formule `ARRAYFORMULA` în rândul 3, deci un rând nou se calculează singur. „Preț sejur (plătit de oaspete)” (G) = suma totală plătită de oaspete, cu taxele locale incluse (din 09.12.2026; taxele plătite la primărie se trec în Cheltuieli). Comisionul se ia din factură sau se estimează cu procentul din Setări.
 - **Cheltuieli**: un rând pe cheltuială. Facturile lunare au data de 1 a lunii. Galben = factură lunară fără sumă. Coloana „Sejur” leagă cheltuiala de un oaspete.
 - **Lunar**: calculat automat. Un sejur intră în luna plecării.
 - **Setări**: categoriile (tip „Fixă lunară” / „Variabilă”, grup în grafic) și platformele (comision estimat).
@@ -467,6 +467,17 @@ Funcții:
 - `finImport(data)`: scrie rândurile inițiale.
 - `finRefresh()`: reface graficele și lățimile coloanelor, fără să atingă datele.
 - `finCheck()`: scrie în jurnal indicatorii, celulele cu erori și etichetele de sejur negăsite.
+- `finSejururiVerifica()`: scrie în jurnal ce ar face acum sincronizarea sejururilor, fără să scrie în tabel.
+
+Sejururile automate (`finSyncStays`, pas în `checkinSync`, cod salvat):
+- În ziua sosirii, fiecare rezervare Booking / Airbnb / site din „Rezervări” (check-in din 05.11.2026 încolo) primește un rând în „Sejururi”, o singură dată, recunoscut după „Nr. rezervare” (coloana N). Un rând scris de mână fără număr e recunoscut după platformă + check-in și primește numărul.
+- Sume: **Airbnb** din e-mailul de confirmare (G = „Câștigi” + „Taxă de servicii pentru gazdă”, H = taxa gazdei); **site** = „Total RON” din „Solicitări”, fără comision; **Booking** fără sumă (G/H galbene), fiindcă e-mailurile Booking nu au prețul: „Preț total”, „Comision și costuri” și persoanele le citește sarcina Claude de luni din Extranet.
+- Se completează doar celulele goale. Datele urmează „Rezervări”; numele provizoriu („Booking 1234567890”) se înlocuiește cu cel real, și în Cheltuieli → „Sejur”. Pe Telegram: „Sejur în evidență” 💰, fără sunet.
+- Travelminit nu e în „Rezervări”, deci sejururile Travelminit se trec de mână.
+
+Sumele Booking (`finStaysApi`, ruta `finStays` din `doPost`, cheia `TG_REPORT_TOKEN`; după o modificare: „Calendar” pe versiune nouă). Scriptul local `C:\Users\mirce\.claude\a13-raport-booking\sejururi-booking.cjs`:
+- `node sejururi-booking.cjs list` → sejururile Booking începute și fără sumă;
+- `node sejururi-booking.cjs set <nr> <preț total> <comision> [persoane]` → scrie G/H (și persoanele, dacă lipsesc). O sumă existentă nu se suprascrie fără `--force`; `--checkin AAAA-LL-ZZ` găsește un rând vechi fără număr.
 
 De știut:
 - Formulele scrise din script se pun cu fișierul pe `en_US` (virgulă între argumente), iar la final fișierul trece pe `ro_RO`. Cu `ro_RO` activ, o formulă cu virgule dă `#ERROR!`.

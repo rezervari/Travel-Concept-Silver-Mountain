@@ -67,6 +67,9 @@ function doPost(e) {
     // Raportul săptămânal Booking compus de Claude (telegram.gs → tgBookingReport), cu cheia TG_REPORT_TOKEN.
     if (data.bookingReport && typeof tgBookingReport === "function") return tgBookingReport(data.bookingReport);
 
+    // Sumele sejururilor Booking din Extranet, scrise de aceeași sarcină Claude (finante.gs → finStaysApi), aceeași cheie.
+    if (data.finStays && typeof finStaysApi === "function") return finStaysApi(data.finStays);
+
     // Honeypot: câmp invizibil pe site, completat doar de roboți → răspundem „ok” și ignorăm.
     if (data.website) return json({ ok: true });
 

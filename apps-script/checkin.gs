@@ -123,6 +123,9 @@ function checkinSync() {
     if (typeof finMonthly === "function") {   // fin-telegram.gs: facturile lunare (rândurile galbene) + lista celor lipsă pe 5
       try { finMonthly(); } catch (e) { ciStepError(ctx, "cheltuieli", String(e && e.message || e).slice(0, 300)); }
     }
+    if (typeof finSyncStays === "function") {   // finante.gs: sejururile intră în „A13 – Sejururi și cheltuieli” în ziua sosirii
+      try { finSyncStays(ctx); } catch (e) { ciStepError(ctx, "evidență sejururi", String(e && e.message || e).slice(0, 300)); }
+    }
     if (typeof socSync === "function") {   // postari.gs: amintirile pentru TikTok, Programat → Publicat, nopțile promise
       try { socSync(ctx); } catch (e) { ciStepError(ctx, "postări", String(e && e.message || e).slice(0, 300)); }
     }
