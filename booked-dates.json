@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-28T14:51:14.766Z",
+  "updatedAt": "2026-12-28T18:52:32.806Z",
   "ranges": [
     {
       "start": "2026-12-28T00:00:00.000Z",
@@ -24,8 +24,8 @@
       "until": "2028-06-28"
     },
     "Airbnb": {
-      "events": 0,
-      "until": null
+      "events": 1,
+      "until": "2026-12-29"
     },
     "Travelminit": {
       "events": 0,
